@@ -1,99 +1,59 @@
+# Local AI Desktop Agent
 
-# 🧠 JARVIS: Your On-Screen AI Assistant
+A voice-controlled desktop assistant for Windows. You say what you want, and it works out the steps and does them for you: opening apps, searching the web, navigating windows and clicking on screen.
 
-> A sci-fi inspired, voice-controlled AI assistant that visually interacts with your screen using local models powered by [Ollama](https://ollama.com/).  
-> **⚠️ Work in Progress:** This is a **working prototype** with over **4000+ lines of code**, and it's still growing — a never-ending personal project!
+Reasoning and screen understanding run on local models through [Ollama](https://ollama.com/), so no paid API key is needed.
 
----
+**Demo:** [watch it in action](https://youtu.be/NxtjLGnwLZc)
 
-## 🎥 Demo Video
+## How it works
 
-▶️ [Watch the Jarvis Assistant in Action](https://youtu.be/NxtjLGnwLZc)
+1. **Listen.** Speech is turned into text with the `SpeechRecognition` library (Google Web Speech, so this step needs an internet connection). It reacts to the wake word "jarvis", and a local model also checks whether speech without the wake word was meant for it.
+2. **Understand.** A local language model (`deepseek-r1:1.5b`) decides whether the request is a question, a common task or a multi-step desktop task.
+3. **Plan.** For desktop tasks, the model breaks the request into steps and returns them as JSON.
+4. **See.** A local vision model (`llava:7b`) reads screenshots to find windows, fields and buttons. Tesseract OCR is used for reading text on screen.
+5. **Act.** Each step is carried out with `pyautogui`, `pywinauto` and `uiautomation` for desktop apps, or with Selenium for the browser.
+6. **Respond.** Answers are spoken back with `pyttsx3`, with an animated on-screen ring while it speaks.
 
----
+## Requirements
 
-## 💡 What It Does
+- Windows 10 or 11
+- Python 3.10 or newer
+- A microphone and speakers
+- [Ollama](https://ollama.com/download)
+- [Tesseract OCR](https://github.com/UB-Mannheim/tesseract/wiki), installed to `C:\Program Files\Tesseract-OCR`
+- Google Chrome, for web tasks
+- Enough RAM or VRAM to run a 7B model (about 8 GB)
 
-- 🎙️ Listens to your voice
-- 🧠 Uses local LLMs for natural language understanding
-- 👁️ Uses multimodal vision models to understand your screen
-- 🖱️ Can simulate clicks or interact visually
-- 🔵 Comes with a sci-fi UI: frameless, circular, and immersive like JARVIS or Siri
-
----
-
-## ⚙️ Getting Started
-
-### 1. Clone the repository
+## Setup
 
 ```bash
 git clone https://github.com/kunal-104/Jarvis.git
-cd jarvis
-````
-
-### 2. Install the dependencies
-
-```bash
+cd Jarvis
 pip install -r requirements.txt
 ```
 
-### 3. Install [Ollama](https://ollama.com/download)
-
-Download and install Ollama for your platform, then open a terminal and run:
+Download the two models:
 
 ```bash
-ollama run llava:7b
-ollama run deepseek-coder:1.5b
+ollama pull deepseek-r1:1.5b
+ollama pull llava:7b
 ```
 
-> ✅ These commands will pull the required models locally.
-> ℹ️ `llava:7b` is used for visual understanding, and `deepseek-coder:1.5b` handles the language processing.
-
-### 4. Launch Jarvis
+## Run
 
 ```bash
-python jarvis.py
+python main.py
 ```
 
-You're all set. Speak, watch, and interact!
+Wait for the greeting, then say "jarvis" followed by a command, for example:
 
----
+- "jarvis open Chrome and search for weather in Delhi"
+- "jarvis open File Explorer"
+- "jarvis what is the capital of Japan"
 
-## 🧰 Requirements
+Say "exit" or "stop" to close it.
 
-* Python 3.8 or higher
-* Microphone and speaker
-* Ollama installed and running
-* Basic GPU/CPU capable of running 7B models
+## Status
 
----
-
-## 🙋‍♂️ About the Creator
-
-**👤 Kunal Taneja**
-🔗 [LinkedIn Profile](https://www.linkedin.com/in/kunal-taneja-673436260/)
-🎥 [YouTube Demo](https://youtu.be/NxtjLGnwLZc?si=XRu47S8ztS8fzgOb)
-
-> I'm building this project to learn, explore, and push the boundaries of what a personal AI assistant can do — and you're welcome to join the journey.
-
----
-
-## ⭐ Support This Project
-
-If you find this project interesting or useful:
-
-* ⭐ Star this repository
-* 🍴 Fork it to experiment
-* 🐛 Open issues or suggestions
-* 🙌 Share it with fellow devs!
-
----
-
-## 📃 License
-
-This project is licensed under the MIT License.
-
----
-
-> *“Jarvis, activate prototype mode…”* 🚀
-
+This is a working prototype. The whole assistant currently lives in `main.py`; splitting it into modules (listener, planner, vision, actions) is the next step.

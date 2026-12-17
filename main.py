@@ -5,13 +5,32 @@ import os
 import json
 import base64
 import io
-from PIL import ImageGrab, Image
-import google.generativeai as genai
+from PIL import ImageGrab
 import platform
 import logging
 import webbrowser
 import subprocess
 import re
+from pywinauto import Application, Desktop
+import uiautomation as auto
+import pygetwindow as gw
+import pytesseract
+import requests
+from bs4 import BeautifulSoup
+from selenium import webdriver
+from selenium.webdriver.chrome.service import Service
+from selenium.webdriver.chrome.options import Options
+from selenium.webdriver.common.by import By
+from selenium.webdriver.support.ui import WebDriverWait
+from selenium.webdriver.support import expected_conditions as EC
+from webdriver_manager.chrome import ChromeDriverManager
+import urllib.parse
+import tkinter as tk
+import math
+import random
+from threading import Thread, Event
+from queue import Queue
+import speech_recognition as sr
 
 
 
@@ -27,8 +46,7 @@ logging.basicConfig(
 )
 
 class JarvisAssistant:
-    def __init__(self, gemini_api_key, maintain_context=True):
-        self.gemini_api_key = gemini_api_key
+    def __init__(self, maintain_context=True):
         self.maintain_context = maintain_context
         self.conversation_history = []
         self.system_info = {
@@ -40,8 +58,6 @@ class JarvisAssistant:
         
         # logging.info(f"System info: {self.system_info}")
         
-        # Initialize Gemini
-        genai.configure(api_key=self.gemini_api_key)
         
         # Get screen size
         self.screen_width, self.screen_height = pyautogui.size()
@@ -54,8 +70,6 @@ class JarvisAssistant:
         
         voices = self.voice_engine.getProperty('voices')
 
-        for voice in voices:
-            print(f"Voice: {voice.name}, ID: {voice.id}")
 
         # Choose a female voice (example: on Windows, 'Zira'; on macOS, 'Samantha')
         # for voice in voices:
@@ -63,7 +77,8 @@ class JarvisAssistant:
         #         self.voice_engine.setProperty('voice', voice.id)
         #         break
         for voice in voices:
-            if "male" in voice.name.lower():
+            name = voice.name.lower()
+            if "male" in name and "female" not in name:
                 self.voice_engine.setProperty('voice', voice.id)
                 break
 
@@ -95,26 +110,13 @@ class JarvisAssistant:
         self.animation.auto_hide = False
         Thread(target=self.animation.start, daemon=True).start()
 
-        # Wait until Tkinter root is ready
-        def wait_until_ready():
-            while self.animation.root is None:
-                time.sleep(0.05)
-        Thread(target=wait_until_ready, daemon=True).start()
-        # animation_thread.start()
-        
-        # Wait for animation to initialize
-        # time.sleep(0.5)
+        # Wait (up to 5 s) for the animation window, otherwise show() is ignored
+        for _ in range(100):
+            if self.animation.is_running and self.animation.root is not None:
+                break
+            time.sleep(0.05)
+        self.animation.show()
 
-        # time.sleep(0.5)
-    
-        try:
-            # Simulate JARVIS usage
-            print("JARVIS activated")
-            self.animation.show()  # Show animation
-
-        except KeyboardInterrupt:
-            self.animation.stop()
-    
     def shutdown(self):
         if self.animation:
             self.animation.stop()
@@ -298,66 +300,6 @@ class JarvisAssistant:
             self.speak(f"Unable to locate {target_description} accurately.")
             return False
 
-    def query_gemini_with_image(self, prompt, image_base64):
-        """Send prompt and image to Gemini API"""
-        try:
-            logging.info("Querying Gemini with image...")
-
-            model = genai.GenerativeModel('gemini-1.5-flash')
-            
-            # Prepare image part
-            image_part = {
-                "inline_data": {
-                    "mime_type": "image/png",
-                    "data": image_base64
-                }
-            }
-            
-            # Configure generation parameters
-            generation_config = {
-                "temperature": 0.2,  # Lower temperature for more deterministic responses
-                "top_p": 0.9,
-                "top_k": 40,
-                "max_output_tokens": 8192,
-            }
-            
-            # Configure safety settings
-            safety_settings = [
-                {
-                    "category": "HARM_CATEGORY_HARASSMENT",
-                    "threshold": "BLOCK_MEDIUM_AND_ABOVE",
-                },
-                {
-                    "category": "HARM_CATEGORY_HATE_SPEECH",
-                    "threshold": "BLOCK_MEDIUM_AND_ABOVE",
-                },
-                {
-                    "category": "HARM_CATEGORY_SEXUALLY_EXPLICIT",
-                    "threshold": "BLOCK_MEDIUM_AND_ABOVE",
-                },
-                {
-                    "category": "HARM_CATEGORY_DANGEROUS_CONTENT",
-                    "threshold": "BLOCK_MEDIUM_AND_ABOVE",
-                },
-            ]
-            
-            # Generate content with text and image
-            response = model.generate_content(
-                contents=[{"parts": [{"text": prompt}, image_part]}],
-                generation_config=generation_config,
-                safety_settings=safety_settings
-            )
-            
-            raw_response = response.text
-            logging.info(f"Gemini raw response: {raw_response[:200]}...")
-            return raw_response
-            
-        except Exception as e:
-            logging.error(f"Error with Gemini API: {e}")
-            return f"Error communicating with Gemini API: {str(e)}"
-
-
-
     def tab_navigate_to_element(self, target_description, max_tabs=20):
         """Navigate to an element using Tab key instead of mouse coordinates"""
         logging.info(f"Tab navigating to {target_description}")
@@ -508,7 +450,7 @@ class JarvisAssistant:
 
             User input: "{query}"
             """
-            refined_response = self.query_gemini(refine_prompt)
+            refined_response = self.query_llm(refine_prompt)
 
             json_start = refined_response.find("{")
             json_end = refined_response.rfind("}") + 1
@@ -519,7 +461,7 @@ class JarvisAssistant:
             else:
                 logging.warning("Failed to parse refined query JSON, using original.")
         except Exception as e:
-            logging.error(f"Error refining query with Gemini: {e}")
+            logging.error(f"Error refining query with the local model: {e}")
 
         # Step 1: Get video list
         videos = self.web_manager.get_youtube_results_list(query)
@@ -541,7 +483,7 @@ class JarvisAssistant:
 
         # Step 3: Ask Gemini and parse response
         try:
-            response = self.query_gemini(prompt)
+            response = self.query_llm(prompt)
             json_start = response.find("{")
             json_end = response.rfind("}") + 1
 
@@ -554,7 +496,7 @@ class JarvisAssistant:
                 logging.warning("Index out of bounds, defaulting to 0")
                 index = 0
         except Exception as e:
-            logging.error(f"Failed to parse Gemini response: {e}")
+            logging.error(f"Failed to parse model response: {e}")
             index = 0
 
         # Step 4: Get the video URL
@@ -636,10 +578,10 @@ class JarvisAssistant:
         return True
 
 
-    def query_gemini(self, prompt):
-        """Send prompt to Gemini API without image"""
+    def query_llm(self, prompt):
+        """Send a text prompt to the local model, with conversation history if enabled"""
         try:
-            logging.info("Querying Gemini without image...")
+            logging.info("Querying local model...")
             # model = genai.GenerativeModel('gemini-1.5-flash')
             
             # Configure generation parameters
@@ -701,8 +643,8 @@ class JarvisAssistant:
             return raw_response
             
         except Exception as e:
-            logging.error(f"Error with Gemini API: {e}")
-            return f"Error communicating with Gemini API: {str(e)}"
+            logging.error(f"Error querying local model: {e}")
+            return f"Error communicating with the local model: {str(e)}"
         
         # Predefined functions for common tasks
     def open_browser(self, browser="edge"):
@@ -1247,7 +1189,7 @@ class JarvisAssistant:
 
 
         
-        classification_response = self.query_gemini(classification_prompt)
+        classification_response = self.query_llm(classification_prompt)
         
         try:
             # Extract JSON
@@ -1299,7 +1241,7 @@ class JarvisAssistant:
                 }}
         """
         logging.info(f"Answering question: {question}")
-        answer = self.query_gemini(answer_prompt)
+        answer = self.query_llm(answer_prompt)
         logging.info(f"Answer: {answer}")
         try:
             # Extract JSON
@@ -1661,7 +1603,7 @@ class JarvisAssistant:
         """
 
         
-        common_task_response = self.query_gemini(common_task_prompt)
+        common_task_response = self.query_llm(common_task_prompt)
         
         try:
             # Extract JSON
@@ -1705,7 +1647,7 @@ class JarvisAssistant:
             """
             # 3. Using keyboard navigation with tab key
             
-            approach_response = self.query_gemini(approach_prompt)
+            approach_response = self.query_llm(approach_prompt)
             
             # Extract JSON
             json_start = approach_response.find("{")
@@ -1754,7 +1696,7 @@ class JarvisAssistant:
         NO OTHER OUTPUT OR EXPLANATION IS NEEDED.
         """
         
-        cmd_response = self.query_gemini(cmd_prompt)
+        cmd_response = self.query_llm(cmd_prompt)
         
         try:
             # Extract JSON array
@@ -1893,7 +1835,7 @@ class JarvisAssistant:
         NO OTHER OUTPUT OR EXPLANATION IS NEEDED.
         """
         
-        shortcut_response = self.query_gemini(shortcut_prompt)
+        shortcut_response = self.query_llm(shortcut_prompt)
         
         try:
             # Extract JSON array
@@ -2594,7 +2536,7 @@ class JarvisAssistant:
     #     For click actions, ALWAYS include a "target" field with a description of what's being clicked.
     #     NO OTHER OUTPUT OR EXPLANATION IS NEEDED.
     #     """
-    #     combined_response = self.query_gemini(combined_prompt)
+    #     combined_response = self.query_llm(combined_prompt)
     #     # combined_response = self.query_gemini_with_image(combined_prompt, screenshot_base64)
         
     #     try:
@@ -2748,7 +2690,7 @@ class JarvisAssistant:
         }}
         """
         
-        analysis_response = self.query_gemini(analysis_prompt)
+        analysis_response = self.query_llm(analysis_prompt)
         
         # try:
         #     # Extract JSON
@@ -2934,104 +2876,39 @@ def extract_json_object(text):
 
 
 
+EXIT_WORDS = {"exit", "quit", "goodbye", "bye", "shutdown", "stop", "terminate", "shutoff"}
+IDLE_TIMEOUT_SECONDS = 60
+
+
 def main():
-    # Get API key from environment variable or user input
-    gemini_api_key = "AI"
-    # gemini_api_key = "AI"
-    if not gemini_api_key:
-        gemini_api_key = input("Please enter your Gemini API key: ")
-    
-    # Allow context to be enabled/disabled
-    context_enabled = False
-    # context_input = input("Enable context between commands? (y/n, default: y): ")
-    # if context_input.lower() == 'n':
-        # context_enabled = False
-    # global listener
     listener = JarvisListener()
-    # listener.start_continuous_listening()
-    jarvis = JarvisAssistant(gemini_api_key, maintain_context=context_enabled)
-    
-    jarvis.speak("Hi Boss, am Jarvis, how can i help you today")
-    # jarvis.speak("Jarvis initialized and ready.")
-    
+    jarvis = None
     try:
-        # Initial timeout of None means wait indefinitely for the first command
-        idle_timeout = 60
+        jarvis = JarvisAssistant(maintain_context=False)
+        jarvis.speak("Hi, I'm ready. How can I help you today?")
 
         while True:
-            # Get command from user
-            print(f"\nWaiting for a command{' (20s timeout)' if idle_timeout else ''}...")
-            # command = listener.get_next_command(timeout=idle_timeout)
-            # command = listener.listen_for_command()
-
-
-            print("Waiting 10 seconds for next command...")
-            command = listener.listen_for_command_with_timeout(60)
-            if command and command.lower() in ["exit", "quit", "goodbye", "bye", "shutdown", "stop", "terminate", "shutoff"]:
+            command = listener.listen_for_command_with_timeout(IDLE_TIMEOUT_SECONDS)
+            if not command:
+                # Nothing heard in this window: keep listening
+                continue
+            if command.lower() in EXIT_WORDS:
                 jarvis.speak("Shutting down.")
                 break
-            jarvis.process_command(command)
-            # command = input("Enter command (or 'exit' to quit, 'toggle_context' to toggle context): ")
-            
-            # if command.lower() in ["exit", "quit", "goodbye", "bye", "shutdown", "stop", "terminate", "shutoff"]:
-            #     jarvis.speak("Shutting down.")
-            #     break
-
-
-            # if command is None:
-            #     # Timeout occurred
-            #     print("No command received in 10 seconds. Terminating program.")
-            #     break
-
-             # Process the command in a separate thread
-            # execution_thread = listener.execute_command(command, jarvis.process_command)
-            # execution_thread.join()
-            
-            # After first command, set timeout to 10 seconds for next command
-            # idle_timeout = 10
-            # elif command.lower() == "toggle_context":
-            #     jarvis.toggle_context()
-            #     continue
-            
-            # if command:
-            #     print("Executing command: '{}'".format(command))
-            #     # Process the command with new handling methods
-            #     jarvis.process_command(command)
-
-            #     print("Waiting 10 seconds for next command...")
-            #     command = listener.listen_for_command_with_timeout(10)
-            #     # jarvis.process_command(command)
-            #     if command is None:
-            #         print("No command received in 10 seconds. Terminating program.")
-            #         break
-            #     else:
-            #         print("Executing command: '{}'".format(command))
-            #         jarvis.process_command(command)
-            # else:
-            #     print("No command detected after wake word.")
+            try:
+                jarvis.process_command(command)
+            except Exception:
+                # One failed command should not stop the assistant
+                logging.exception(f"Command failed: {command}")
+                jarvis.speak("Sorry, something went wrong with that request.")
     except KeyboardInterrupt:
         print("Program terminated by user")
     finally:
-        # Clean up resources
-        # Clean up
-        # listener.stop_continuous_listening()
-        if hasattr(jarvis, 'web_manager'):
+        if jarvis is not None:
             jarvis.web_manager.close()
             jarvis.local_ai.stop_model()
-        logging.info("Jarvis shutdown complete")
-
-
-
-
-
-
-
-
-
-
-
-
-
+            jarvis.shutdown()
+        logging.info("Assistant shutdown complete")
 
 
 class TaskManager:
@@ -3145,7 +3022,7 @@ class TaskManager:
                 # Summarize if too long
                 if len(screen_text) > 500:
                     prompt = f"Summarize this text from the screen in 2-3 sentences: {screen_text}"
-                    summary = self.jarvis.query_gemini(prompt)
+                    summary = self.jarvis.query_llm(prompt)
                     self.jarvis.speak(summary)
                 else:
                     self.jarvis.speak(f"I can see the following on screen: {screen_text}")
@@ -3177,7 +3054,7 @@ class TaskManager:
                 results = self.jarvis.remove_thinking_tags(results)
                 if len(results) > 600:
                     prompt = f"Summarize this concisely while preserving key information: {results}"
-                    summary = self.jarvis.query_gemini(prompt)
+                    summary = self.jarvis.query_llm(prompt)
                     results = self.jarvis.remove_thinking_tags(summary)
                     self.jarvis.speak(results)
                 else:
@@ -3259,18 +3136,15 @@ class TaskManager:
 
 
 
-import pywinauto
-from pywinauto import Application, Desktop
-import uiautomation as auto
-import pygetwindow as gw
-import pytesseract
 
 
 class UIAutomationManager:
     def __init__(self, jarvis_assistant):
         self.jarvis = jarvis_assistant
         self.desktop = Desktop()
-        pytesseract.pytesseract.tesseract_cmd = r'C:\Program Files\Tesseract-OCR\tesseract.exe'  # Update path as needed
+        tesseract_path = r'C:\Program Files\Tesseract-OCR\tesseract.exe'
+        if os.path.exists(tesseract_path):
+            pytesseract.pytesseract.tesseract_cmd = tesseract_path
         self.logger = logging.getLogger("UIAutomation")
         
     def find_element_by_name(self, name):
@@ -3379,16 +3253,6 @@ class UIAutomationManager:
 
 
 
-import requests
-from bs4 import BeautifulSoup
-from selenium import webdriver
-from selenium.webdriver.chrome.service import Service
-from selenium.webdriver.chrome.options import Options
-from selenium.webdriver.common.by import By
-from selenium.webdriver.support.ui import WebDriverWait
-from selenium.webdriver.support import expected_conditions as EC
-from webdriver_manager.chrome import ChromeDriverManager
-import urllib.parse
 
 class WebAutomationManager:
     def __init__(self, jarvis_assistant, headless=True):
@@ -3723,10 +3587,6 @@ class WebAutomationManager:
 
 
 # local_ai_manager.py
-import subprocess
-import requests
-import json
-import logging
 
 class LocalAIManager:
     def __init__(self, model_name="deepseek-r1:1.5b", port=11434):
@@ -3753,7 +3613,8 @@ class LocalAIManager:
             response = requests.post(
                 f"{self.base_url}/api/generate",
                 json={"model": self.model_name, "prompt": prompt},
-                stream=True
+                stream=True,
+                timeout=180
             )
             if response.ok:
                 full_response = ""
@@ -3813,7 +3674,7 @@ class LocalAIManager:
             }
 
             # Send request to LLaVA
-            response = requests.post(api_url, json=payload)
+            response = requests.post(api_url, json=payload, timeout=180)
             if response.status_code == 200:
                 return response.json()["response"]
             else:
@@ -3841,12 +3702,6 @@ class LocalAIManager:
 
 
 
-import tkinter as tk
-import math
-import time
-import random
-from threading import Thread, Event
-from queue import Queue
 
 class JarvisRingAnimation:
     def __init__(self):
@@ -4244,63 +4099,6 @@ class JarvisRingAnimation:
         self.intensity = max(0.0, min(1.0, intensity))
 
 
-def example_jarvis_integration():
-    # Step 1: Create the animation instance
-    animation = JarvisRingAnimation()
-
-    # Step 2: Start animation system in background thread
-    animation_thread = Thread(target=animation.start, daemon=True)
-    animation_thread.start()
-
-    
-
-    # Step 3: Wait for Tkinter to be ready
-    def wait_until_ready():
-        while animation.root is None:
-            time.sleep(0.05)
-
-        # Once ready, schedule animation actions
-        def after_ready():
-            print("JARVIS activated")
-            animation.show()
-            animation.set_speaking(True)
-
-            # After 3 seconds, stop speaking
-            animation.root.after(3000, lambda: animation.set_speaking(False))
-
-            # After 5 seconds, hide the ring
-            animation.root.after(5000, lambda: animation.hide())
-
-        # Schedule after_ready in the Tkinter main loop
-        animation.root.after(0, after_ready)
-
-    Thread(target=wait_until_ready, daemon=True).start()
-
-    # Step 4: Your main thread can do other tasks
-    try:
-        for i in range(10):
-            print("Main program logic running...", i)
-            time.sleep(1)
-
-        print("Shutting down JARVIS")
-        animation.stop()
-
-    except KeyboardInterrupt:
-        animation.stop()
-
-# if __name__ == "__main__":
-#     # Run the example
-#     example_jarvis_integration()
-
-
-
-
-
-
-
-import speech_recognition as sr
-import time
-import re
 
 class JarvisListener:
     def __init__(self, wake_word="jarvis"):
@@ -4440,48 +4238,6 @@ class JarvisListener:
             
         return None
 
-
-
-def remove_thinking_tags(self, text):
-        """
-        Remove <think>...</think> tags from DeepSeek R1 model output.
-        
-        Args:
-            text (str): The raw text output from the model
-            
-        Returns:
-            str: Cleaned text without thinking tags
-        """
-        if not text:
-            return text
-            
-        # Simple regex approach to remove everything between and including <think> tags
-        import re
-        cleaned_text = re.sub(r'<think>.*?</think>', '', text, flags=re.DOTALL)
-        
-        # Alternative approach: find everything between tags if regex fails
-        if '<think>' in cleaned_text or '</think>' in cleaned_text:
-            try:
-                # Manual extraction approach as fallback
-                start_idx = text.find('<think>')
-                if start_idx != -1:
-                    end_idx = text.find('</think>', start_idx)
-                    if end_idx != -1:
-                        # Remove the tagged section including the tags
-                        cleaned_text = text[:start_idx] + text[end_idx + len('</think>'):]
-            except Exception as e:
-                logging.warning(f"Error in manual thinking tag removal: {str(e)}")
-        
-        # Clean up any potential double spaces or extra line breaks from removal
-        cleaned_text = re.sub(r'\n\s*\n', '\n\n', cleaned_text)
-        cleaned_text = re.sub(r' +', ' ', cleaned_text)
-        cleaned_text = cleaned_text.strip()
-        
-        return cleaned_text
-
-
-
-        
 
 
 if __name__ == "__main__":
